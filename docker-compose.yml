@@ -1,0 +1,30 @@
+services:
+  api:
+    build: .
+    container_name: drnet-analytics-api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///./data/drnet_analytics.db}
+    volumes:
+      - drnet_data:/app/data
+
+  # Optional PostgreSQL database: run with `docker compose --profile postgres up -d`
+  postgres:
+    image: postgres:16-alpine
+    container_name: drnet-analytics-pg
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-drnet}
+      POSTGRES_USER: ${POSTGRES_USER:-drnet}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+    volumes:
+      - drnet_pgdata:/var/lib/postgresql/data
+
+volumes:
+  drnet_data:
+  drnet_pgdata:
