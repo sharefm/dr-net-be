@@ -3,28 +3,36 @@ services:
     build: .
     container_name: drnet-analytics-api
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:8000:8000"
     env_file:
       - .env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-sqlite:///./data/drnet_analytics.db}
-    volumes:
-      - drnet_data:/app/data
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-drnet}:${POSTGRES_PASSWORD:-drnet}@drnet-pg:5432/${POSTGRES_DB:-drnet}
+    depends_on:
+      drnet-pg:
+        condition: service_healthy
+    networks:
+      - default
+      - caddy
 
-  # Optional PostgreSQL database: run with `docker compose --profile postgres up -d`
-  postgres:
+  drnet-pg:
     image: postgres:16-alpine
     container_name: drnet-analytics-pg
-    profiles: ["postgres"]
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-drnet}
       POSTGRES_USER: ${POSTGRES_USER:-drnet}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-drnet}
     volumes:
       - drnet_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
 volumes:
-  drnet_data:
   drnet_pgdata:
+
+networks:
+  caddy:
+    external: true
