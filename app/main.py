@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 
@@ -29,11 +31,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         window_seconds=active_settings.rate_limit_window_seconds,
     )
 
+    logger = logging.getLogger(__name__)
+
+    async def _retention_cleanup_loop() -> None:
+        interval = active_settings.retention_cleanup_interval_seconds
+        retention_days = active_settings.retention_days
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                deleted = await asyncio.to_thread(
+                    db_manager.purge_expired_events, retention_days
+                )
+                if deleted:
+                    logger.info(
+                        "Purged %d analytics events older than %d days",
+                        deleted,
+                        retention_days,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Periodic analytics retention cleanup failed")
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         db_manager.init_db()
-        yield
-        db_manager.dispose()
+        cleanup_task: asyncio.Task[None] | None = None
+        if active_settings.retention_days > 0:
+            try:
+                deleted = await asyncio.to_thread(
+                    db_manager.purge_expired_events, active_settings.retention_days
+                )
+                if deleted:
+                    logger.info(
+                        "Startup retention cleanup purged %d analytics events older than %d days",
+                        deleted,
+                        active_settings.retention_days,
+                    )
+            except Exception:
+                logger.exception("Startup analytics retention cleanup failed")
+
+            if active_settings.retention_cleanup_interval_seconds > 0:
+                cleanup_task = asyncio.create_task(_retention_cleanup_loop())
+        try:
+            yield
+        finally:
+            if cleanup_task is not None:
+                cleanup_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await cleanup_task
+            db_manager.dispose()
 
     app = FastAPI(
         title=active_settings.app_name,

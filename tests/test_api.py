@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
 
 from app.config import Settings
 from app.main import create_app
+from app.models import AnalyticsEventRecord
 
 
 def _make_settings(
@@ -266,3 +268,146 @@ def test_stats_overview_daily_and_admin_auth(tmp_path: Path) -> None:
         assert len(series) == 1
         assert series[0]["events"] == 4
         assert series[0]["unique_installs"] == 2
+
+
+def test_source_ip_stored_and_filterable(tmp_path: Path) -> None:
+    app = create_app(_make_settings(tmp_path))
+    with TestClient(app) as client:
+        resp_a = client.post(
+            "/v1/events",
+            json=_sample_batch(),
+            headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+        )
+        assert resp_a.status_code == 202
+
+        resp_b = client.post(
+            "/v1/events",
+            json=_sample_batch(),
+            headers={"X-Real-IP": "2001:db8::42"},
+        )
+        assert resp_b.status_code == 202
+
+        headers = {"X-Admin-Key": "test-admin-secret"}
+        all_events = client.get("/v1/stats/events", headers=headers).json()
+        assert len(all_events) == 2
+        ips = {e["source_ip"] for e in all_events}
+        assert ips == {"203.0.113.10", "2001:db8::42"}
+
+        filtered = client.get(
+            "/v1/stats/events?source_ip=203.0.113.10",
+            headers=headers,
+        ).json()
+        assert len(filtered) == 1
+        assert filtered[0]["source_ip"] == "203.0.113.10"
+
+
+def test_events_retained_for_30_days_only(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings)
+    old_id = str(uuid.uuid4())
+    recent_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+
+    with TestClient(app) as client:
+        # Insert one event older than 30 days and one within 30 days directly into DB
+        with app.state.db_manager.session_factory() as db:
+            db.add_all(
+                [
+                    AnalyticsEventRecord(
+                        event_id=old_id,
+                        install_id=str(uuid.uuid4()),
+                        session_id=str(uuid.uuid4()),
+                        event_name="app_opened",
+                        screen="home",
+                        app_version="1.0.0",
+                        platform="android",
+                        os_version="14",
+                        language="en",
+                        source_ip="198.51.100.1",
+                        properties={},
+                        client_ts=now - timedelta(days=31),
+                        received_at=now - timedelta(days=31),
+                    ),
+                    AnalyticsEventRecord(
+                        event_id=recent_id,
+                        install_id=str(uuid.uuid4()),
+                        session_id=str(uuid.uuid4()),
+                        event_name="app_opened",
+                        screen="home",
+                        app_version="1.0.0",
+                        platform="android",
+                        os_version="14",
+                        language="en",
+                        source_ip="198.51.100.2",
+                        properties={},
+                        client_ts=now - timedelta(days=29),
+                        received_at=now - timedelta(days=29),
+                    ),
+                ]
+            )
+            db.commit()
+
+    # Re-starting app lifespan runs startup 30-day retention cleanup
+    app_restarted = create_app(settings)
+    with TestClient(app_restarted) as client:
+        stored = client.get(
+            "/v1/stats/events",
+            headers={"X-Admin-Key": "test-admin-secret"},
+        ).json()
+        assert [e["event_id"] for e in stored] == [recent_id]
+
+
+def test_schema_upgrade_adds_source_ip_to_existing_table(tmp_path: Path) -> None:
+    db_file = tmp_path / "legacy.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    legacy_engine = create_engine(db_url)
+    with legacy_engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE analytics_events (
+                    event_id VARCHAR(36) PRIMARY KEY,
+                    install_id VARCHAR(36) NOT NULL,
+                    session_id VARCHAR(36) NOT NULL,
+                    event_name VARCHAR(64) NOT NULL,
+                    screen VARCHAR(64) NOT NULL,
+                    app_version VARCHAR(32) NOT NULL,
+                    platform VARCHAR(24) NOT NULL,
+                    os_version VARCHAR(64) NOT NULL,
+                    language VARCHAR(16) NOT NULL,
+                    properties JSON NOT NULL,
+                    client_ts DATETIME NOT NULL,
+                    received_at DATETIME NOT NULL
+                )
+                """
+            )
+        )
+    legacy_engine.dispose()
+
+    settings = Settings(
+        app_name="Dr. Net Analytics API (Test)",
+        app_version="1.0.0-test",
+        database_url=db_url,
+        ingest_key="",
+        admin_key="test-admin-secret",
+        max_body_bytes=65536,
+        max_events_per_batch=50,
+        rate_limit_requests=100,
+        rate_limit_window_seconds=60,
+        cors_origins=["https://drnet.dnskube.com"],
+        log_level="WARNING",
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/events",
+            json=_sample_batch(),
+            headers={"X-Forwarded-For": "198.51.100.77"},
+        )
+        assert resp.status_code == 202
+        stored = client.get(
+            "/v1/stats/events",
+            headers={"X-Admin-Key": "test-admin-secret"},
+        ).json()
+        assert len(stored) == 1
+        assert stored[0]["source_ip"] == "198.51.100.77"

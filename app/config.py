@@ -37,6 +37,8 @@ class Settings:
     rate_limit_window_seconds: int
     cors_origins: list[str]
     log_level: str
+    retention_days: int = 30
+    retention_cleanup_interval_seconds: int = 3600
 
 
 def load_settings() -> Settings:
@@ -52,6 +54,10 @@ def load_settings() -> Settings:
         rate_limit_window_seconds=_get_int("DRNET_RATE_LIMIT_WINDOW_SECONDS", 60),
         cors_origins=_get_list("DRNET_CORS_ORIGINS", ["https://drnet.dnskube.com"]),
         log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        retention_days=_get_int("DRNET_RETENTION_DAYS", 30),
+        retention_cleanup_interval_seconds=_get_int(
+            "DRNET_RETENTION_CLEANUP_INTERVAL_SECONDS", 3600
+        ),
     )
 
 

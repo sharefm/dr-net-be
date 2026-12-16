@@ -28,6 +28,7 @@ class AnalyticsEventRecord(Base):
     platform: Mapped[str] = mapped_column(String(24), nullable=False)
     os_version: Mapped[str] = mapped_column(String(64), nullable=False)
     language: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_ip: Mapped[str | None] = mapped_column(String(45), nullable=True, index=True)
     properties: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     client_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     received_at: Mapped[datetime] = mapped_column(

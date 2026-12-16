@@ -6,9 +6,10 @@ Supports both SQLite (WAL mode, default) and PostgreSQL via DATABASE_URL.
 from __future__ import annotations
 
 from collections.abc import Generator
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, event, text
+from sqlalchemy import Engine, create_engine, delete, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
@@ -70,6 +71,40 @@ class DatabaseManager:
         from app import models  # noqa: F401 - register ORM metadata
 
         Base.metadata.create_all(bind=self.engine)
+        self._ensure_schema_upgrades()
+
+    def _ensure_schema_upgrades(self) -> None:
+        """Apply safe, idempotent column additions for pre-existing tables."""
+        inspector = inspect(self.engine)
+        if not inspector.has_table("analytics_events"):
+            return
+        existing_columns = {col["name"] for col in inspector.get_columns("analytics_events")}
+        if "source_ip" not in existing_columns:
+            with self.engine.begin() as conn:
+                conn.execute(
+                    text("ALTER TABLE analytics_events ADD COLUMN source_ip VARCHAR(45)")
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_analytics_events_source_ip "
+                        "ON analytics_events (source_ip)"
+                    )
+                )
+
+    def purge_expired_events(self, retention_days: int) -> int:
+        """Delete events older than `retention_days` based on `received_at`."""
+        if retention_days <= 0:
+            return 0
+        from app.models import AnalyticsEventRecord
+
+        cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+        with self.session_factory() as db:
+            stmt = delete(AnalyticsEventRecord).where(
+                AnalyticsEventRecord.received_at < cutoff
+            )
+            result = db.execute(stmt)
+            db.commit()
+            return int(result.rowcount or 0)
 
     def check_health(self) -> bool:
         try:

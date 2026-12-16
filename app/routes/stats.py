@@ -197,6 +197,7 @@ def list_recent_events(
     limit: int = Query(default=50, ge=1, le=200),
     event_name: str | None = Query(default=None, max_length=64),
     install_id: str | None = Query(default=None, max_length=36),
+    source_ip: str | None = Query(default=None, max_length=45),
 ) -> list[StoredEventOut]:
     settings: Settings = request.app.state.settings
     db_manager: DatabaseManager = request.app.state.db_manager
@@ -210,6 +211,8 @@ def list_recent_events(
             stmt = stmt.where(AnalyticsEventRecord.event_name == event_name)
         if install_id:
             stmt = stmt.where(AnalyticsEventRecord.install_id == install_id)
+        if source_ip:
+            stmt = stmt.where(AnalyticsEventRecord.source_ip == source_ip)
         stmt = stmt.order_by(desc(AnalyticsEventRecord.received_at)).limit(limit)
         records = db.scalars(stmt).all()
     finally:
@@ -229,6 +232,7 @@ def list_recent_events(
             platform=r.platform,
             os_version=r.os_version,
             language=r.language,
+            source_ip=r.source_ip,
             properties=r.properties if isinstance(r.properties, dict) else {},
             client_ts=r.client_ts,
             received_at=r.received_at,

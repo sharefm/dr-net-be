@@ -171,6 +171,7 @@ class StoredEventOut(BaseModel):
     platform: str
     os_version: str
     language: str
+    source_ip: str | None = None
     properties: dict[str, Any]
     client_ts: datetime
     received_at: datetime

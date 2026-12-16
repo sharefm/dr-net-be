@@ -86,6 +86,7 @@ def ingest_events(payload: EventBatchRequest, request: Request) -> EventBatchRes
 
     received_at = datetime.now(timezone.utc)
     session_id_str = str(payload.session_id)
+    source_ip = client_ip[:45] if client_ip and client_ip != "unknown" else None
 
     # Deduplicate within the incoming batch itself first.
     seen_ids: set[str] = set()
@@ -106,6 +107,7 @@ def ingest_events(payload: EventBatchRequest, request: Request) -> EventBatchRes
                 "platform": payload.platform,
                 "os_version": payload.os_version,
                 "language": payload.language,
+                "source_ip": source_ip,
                 "properties": item.properties,
                 "client_ts": item.timestamp,
                 "received_at": received_at,
