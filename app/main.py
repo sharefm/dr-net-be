@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import Settings, get_settings
 from app.database import DatabaseManager
-from app.routes import events, stats
+from app.routes import events, heartbeat, stats
 from app.schemas import HealthResponse
 from app.security import SlidingWindowRateLimiter
 
@@ -136,6 +136,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(events.router)
+    app.include_router(heartbeat.router)
     app.include_router(stats.router)
 
     return app

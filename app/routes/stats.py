@@ -10,14 +10,16 @@ from sqlalchemy import desc, select
 
 from app.config import Settings
 from app.database import DatabaseManager
-from app.models import AnalyticsEventRecord
+from app.models import AnalyticsEventRecord, HeartbeatRecord
 from app.schemas import (
     CountItem,
     DailyStatsPoint,
     DailyStatsResponse,
+    HeartbeatSummaryResponse,
     OverviewStatsResponse,
     SpeedtestSummary,
     StoredEventOut,
+    StoredHeartbeatOut,
 )
 from app.security import verify_admin_key
 
@@ -239,3 +241,116 @@ def list_recent_events(
         )
         for r in records
     ]
+
+
+@router.get(
+    "/heartbeats",
+    response_model=list[StoredHeartbeatOut],
+    summary="Inspect recent stored background heartbeats",
+)
+def list_recent_heartbeats(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    install_id: str | None = Query(default=None, max_length=36),
+    source_ip: str | None = Query(default=None, max_length=45),
+) -> list[StoredHeartbeatOut]:
+    settings: Settings = request.app.state.settings
+    db_manager: DatabaseManager = request.app.state.db_manager
+    verify_admin_key(request, settings)
+
+    db_gen = db_manager.get_session()
+    db = next(db_gen)
+    try:
+        stmt = select(HeartbeatRecord)
+        if install_id:
+            stmt = stmt.where(HeartbeatRecord.install_id == install_id)
+        if source_ip:
+            stmt = stmt.where(HeartbeatRecord.source_ip == source_ip)
+        stmt = stmt.order_by(desc(HeartbeatRecord.received_at)).limit(limit)
+        records = db.scalars(stmt).all()
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+    return [
+        StoredHeartbeatOut(
+            heartbeat_id=r.heartbeat_id,
+            install_id=r.install_id,
+            app_version=r.app_version,
+            platform=r.platform,
+            os_version=r.os_version,
+            language=r.language,
+            connection_type=r.connection_type,
+            source_ip=r.source_ip,
+            client_ts=r.client_ts,
+            received_at=r.received_at,
+        )
+        for r in records
+    ]
+
+
+@router.get(
+    "/heartbeats/summary",
+    response_model=HeartbeatSummaryResponse,
+    summary="Aggregated background heartbeat metrics",
+)
+def get_heartbeat_summary(
+    request: Request,
+    days: int = Query(default=30, ge=1, le=365),
+) -> HeartbeatSummaryResponse:
+    settings: Settings = request.app.state.settings
+    db_manager: DatabaseManager = request.app.state.db_manager
+    verify_admin_key(request, settings)
+
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    since_24h = now - timedelta(hours=24)
+
+    db_gen = db_manager.get_session()
+    db = next(db_gen)
+    try:
+        stmt = select(HeartbeatRecord).where(HeartbeatRecord.received_at >= since)
+        records = db.scalars(stmt).all()
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+    installs: set[str] = set()
+    active_24h: set[str] = set()
+    conn_types: Counter[str] = Counter()
+    install_app_ver: dict[str, str] = {}
+    install_os_ver: dict[str, str] = {}
+    install_lang: dict[str, str] = {}
+
+    for rec in records:
+        installs.add(rec.install_id)
+        rec_ts = (
+            rec.received_at.replace(tzinfo=timezone.utc)
+            if rec.received_at.tzinfo is None
+            else rec.received_at.astimezone(timezone.utc)
+        )
+        if rec_ts >= since_24h:
+            active_24h.add(rec.install_id)
+        conn_types[rec.connection_type] += 1
+        install_app_ver[rec.install_id] = rec.app_version
+        install_os_ver[rec.install_id] = rec.os_version
+        install_lang[rec.install_id] = rec.language
+
+    app_versions: Counter[str] = Counter(install_app_ver.values())
+    os_versions: Counter[str] = Counter(install_os_ver.values())
+    languages: Counter[str] = Counter(install_lang.values())
+
+    return HeartbeatSummaryResponse(
+        days=days,
+        total_heartbeats=len(records),
+        unique_installs=len(installs),
+        active_last_24h=len(active_24h),
+        connection_types=_sorted_counts(conn_types),
+        app_versions=_sorted_counts(app_versions),
+        os_versions=_sorted_counts(os_versions),
+        languages=_sorted_counts(languages),
+    )

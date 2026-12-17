@@ -175,3 +175,72 @@ class StoredEventOut(BaseModel):
     properties: dict[str, Any]
     client_ts: datetime
     received_at: datetime
+
+
+ALLOWED_CONNECTION_TYPES = frozenset(
+    {"wifi", "cellular", "ethernet", "vpn", "other", "unknown"}
+)
+
+
+class HeartbeatRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    heartbeat_id: UUID | None = None
+    install_id: UUID
+    app_version: str = Field(..., min_length=1, max_length=32)
+    platform: str = Field(..., min_length=1, max_length=24)
+    os_version: str = Field(..., min_length=1, max_length=64)
+    language: str = Field(default="en", min_length=2, max_length=16)
+    connection_type: str = Field(default="unknown", min_length=1, max_length=24)
+    sent_at: datetime | None = None
+
+    @field_validator("sent_at")
+    @classmethod
+    def ensure_utc_sent_at(cls, v: datetime | None) -> datetime | None:
+        return _normalize_utc(v) if v is not None else None
+
+    @field_validator("platform", "language")
+    @classmethod
+    def normalize_lowercase(cls, v: str) -> str:
+        return v.strip().lower()
+
+    @field_validator("connection_type")
+    @classmethod
+    def validate_connection_type(cls, v: str) -> str:
+        norm = v.strip().lower()
+        if norm not in ALLOWED_CONNECTION_TYPES:
+            raise ValueError(
+                f"connection_type must be one of: {', '.join(sorted(ALLOWED_CONNECTION_TYPES))}"
+            )
+        return norm
+
+
+class HeartbeatResponse(BaseModel):
+    status: str = "ok"
+    heartbeat_id: str
+    duplicate: bool = False
+    server_time: datetime
+
+
+class StoredHeartbeatOut(BaseModel):
+    heartbeat_id: str
+    install_id: str
+    app_version: str
+    platform: str
+    os_version: str
+    language: str
+    connection_type: str
+    source_ip: str | None = None
+    client_ts: datetime
+    received_at: datetime
+
+
+class HeartbeatSummaryResponse(BaseModel):
+    days: int
+    total_heartbeats: int
+    unique_installs: int
+    active_last_24h: int
+    connection_types: list[CountItem]
+    app_versions: list[CountItem]
+    os_versions: list[CountItem]
+    languages: list[CountItem]

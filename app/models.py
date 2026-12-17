@@ -42,3 +42,29 @@ class AnalyticsEventRecord(Base):
         Index("idx_analytics_event_name_received", "event_name", "received_at"),
         Index("idx_analytics_install_received", "install_id", "received_at"),
     )
+
+
+class HeartbeatRecord(Base):
+    """Stores periodic privacy-safe background healthcheck heartbeats from Dr. Net."""
+
+    __tablename__ = "heartbeats"
+
+    heartbeat_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    install_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    app_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    platform: Mapped[str] = mapped_column(String(24), nullable=False)
+    os_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
+    connection_type: Mapped[str] = mapped_column(String(24), nullable=False, default="unknown")
+    source_ip: Mapped[str | None] = mapped_column(String(45), nullable=True, index=True)
+    client_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        index=True,
+    )
+
+    __table_args__ = (
+        Index("idx_heartbeats_install_received", "install_id", "received_at"),
+    )

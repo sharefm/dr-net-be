@@ -92,19 +92,25 @@ class DatabaseManager:
                 )
 
     def purge_expired_events(self, retention_days: int) -> int:
-        """Delete events older than `retention_days` based on `received_at`."""
+        """Delete analytics events and heartbeats older than `retention_days`."""
         if retention_days <= 0:
             return 0
-        from app.models import AnalyticsEventRecord
+        from app.models import AnalyticsEventRecord, HeartbeatRecord
 
         cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
         with self.session_factory() as db:
-            stmt = delete(AnalyticsEventRecord).where(
-                AnalyticsEventRecord.received_at < cutoff
+            events_result = db.execute(
+                delete(AnalyticsEventRecord).where(
+                    AnalyticsEventRecord.received_at < cutoff
+                )
             )
-            result = db.execute(stmt)
+            heartbeats_result = db.execute(
+                delete(HeartbeatRecord).where(
+                    HeartbeatRecord.received_at < cutoff
+                )
+            )
             db.commit()
-            return int(result.rowcount or 0)
+            return int(events_result.rowcount or 0) + int(heartbeats_result.rowcount or 0)
 
     def check_health(self) -> bool:
         try:

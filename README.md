@@ -18,9 +18,12 @@ First-party anonymous analytics ingestion and reporting API for the **Dr. Net** 
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | None | Health check (`{"status": "ok", "database": "ok"}`) |
 | `POST` | `/v1/events` | `X-Ingest-Key` *(optional)* | Ingest a batch of Dr. Net interaction events (`202 Accepted`) |
+| `POST` | `/v1/heartbeat` | `X-Ingest-Key` *(optional)* | Ingest a periodic background healthcheck heartbeat (`202 Accepted`) |
 | `GET` | `/v1/stats/overview?days=30` | `X-Admin-Key` | Totals, unique installs/sessions, tabs, languages, versions, issue codes & speedtest averages |
 | `GET` | `/v1/stats/daily?days=30` | `X-Admin-Key` | Daily active installs, sessions, and event counts |
-| `GET` | `/v1/stats/events?limit=50` | `X-Admin-Key` | Inspect recent stored events (filterable by `event_name` / `install_id`) |
+| `GET` | `/v1/stats/events?limit=50` | `X-Admin-Key` | Inspect recent stored events (filterable by `event_name` / `install_id` / `source_ip`) |
+| `GET` | `/v1/stats/heartbeats?limit=50` | `X-Admin-Key` | Inspect recent stored background heartbeats (filterable by `install_id` / `source_ip`) |
+| `GET` | `/v1/stats/heartbeats/summary?days=30` | `X-Admin-Key` | Aggregated heartbeat totals, active installs (24h & window), connection types, versions & languages |
 
 Interactive OpenAPI docs are available at `/docs`.
 

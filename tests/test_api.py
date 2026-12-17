@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, text
 
 from app.config import Settings
 from app.main import create_app
-from app.models import AnalyticsEventRecord
+from app.models import AnalyticsEventRecord, HeartbeatRecord
 
 
 def _make_settings(
@@ -411,3 +411,162 @@ def test_schema_upgrade_adds_source_ip_to_existing_table(tmp_path: Path) -> None
         ).json()
         assert len(stored) == 1
         assert stored[0]["source_ip"] == "198.51.100.77"
+
+
+def _sample_heartbeat(
+    *,
+    heartbeat_id: str | None = None,
+    install_id: str | None = None,
+    connection_type: str = "wifi",
+    language: str = "en",
+) -> dict:
+    payload: dict = {
+        "install_id": install_id or str(uuid.uuid4()),
+        "app_version": "1.0.19+20",
+        "platform": "android",
+        "os_version": "15",
+        "language": language,
+        "connection_type": connection_type,
+        "sent_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if heartbeat_id is not None:
+        payload["heartbeat_id"] = heartbeat_id
+    return payload
+
+
+def test_heartbeat_ingest_idempotent_and_stats(tmp_path: Path) -> None:
+    app = create_app(_make_settings(tmp_path, admin_key="admin-hb"))
+    hb_id = str(uuid.uuid4())
+    install_a = str(uuid.uuid4())
+    install_b = str(uuid.uuid4())
+
+    with TestClient(app) as client:
+        hb1 = _sample_heartbeat(
+            heartbeat_id=hb_id,
+            install_id=install_a,
+            connection_type="wifi",
+            language="ar",
+        )
+        first = client.post(
+            "/v1/heartbeat",
+            json=hb1,
+            headers={"X-Forwarded-For": "203.0.113.55"},
+        )
+        assert first.status_code == 202
+        body1 = first.json()
+        assert body1["status"] == "ok"
+        assert body1["heartbeat_id"] == hb_id
+        assert body1["duplicate"] is False
+
+        # Re-posting the same heartbeat_id is idempotent
+        dup = client.post("/v1/heartbeat", json=hb1)
+        assert dup.status_code == 202
+        assert dup.json()["duplicate"] is True
+
+        # Posting without heartbeat_id auto-generates one
+        hb2 = _sample_heartbeat(
+            install_id=install_b,
+            connection_type="cellular",
+            language="en",
+        )
+        second = client.post(
+            "/v1/heartbeat",
+            json=hb2,
+            headers={"X-Real-IP": "2001:db8::99"},
+        )
+        assert second.status_code == 202
+        assert second.json()["duplicate"] is False
+
+        headers = {"X-Admin-Key": "admin-hb"}
+        recent = client.get("/v1/stats/heartbeats", headers=headers)
+        assert recent.status_code == 200
+        rows = recent.json()
+        assert len(rows) == 2
+        assert {r["source_ip"] for r in rows} == {"203.0.113.55", "2001:db8::99"}
+
+        filtered = client.get(
+            f"/v1/stats/heartbeats?install_id={install_a}",
+            headers=headers,
+        ).json()
+        assert len(filtered) == 1
+        assert filtered[0]["heartbeat_id"] == hb_id
+
+        summary = client.get("/v1/stats/heartbeats/summary?days=7", headers=headers)
+        assert summary.status_code == 200
+        s = summary.json()
+        assert s["total_heartbeats"] == 2
+        assert s["unique_installs"] == 2
+        assert s["active_last_24h"] == 2
+        assert {c["key"]: c["count"] for c in s["connection_types"]} == {
+            "wifi": 1,
+            "cellular": 1,
+        }
+
+
+def test_heartbeat_validation_and_ingest_key(tmp_path: Path) -> None:
+    app = create_app(_make_settings(tmp_path, ingest_key="hb-secret"))
+    with TestClient(app) as client:
+        # Missing ingest key -> 401
+        assert client.post("/v1/heartbeat", json=_sample_heartbeat()).status_code == 401
+
+        headers = {"X-Ingest-Key": "hb-secret"}
+        # Invalid connection_type -> 422
+        bad = _sample_heartbeat(connection_type="bluetooth_mesh")
+        assert client.post("/v1/heartbeat", json=bad, headers=headers).status_code == 422
+
+        # Invalid install_id -> 422
+        bad_id = _sample_heartbeat()
+        bad_id["install_id"] = "not-a-uuid"
+        assert client.post("/v1/heartbeat", json=bad_id, headers=headers).status_code == 422
+
+        # Valid -> 202
+        ok = client.post("/v1/heartbeat", json=_sample_heartbeat(), headers=headers)
+        assert ok.status_code == 202
+
+
+def test_heartbeats_retained_for_30_days_only(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings)
+    old_hb = str(uuid.uuid4())
+    recent_hb = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+
+    with TestClient(app):
+        with app.state.db_manager.session_factory() as db:
+            db.add_all(
+                [
+                    HeartbeatRecord(
+                        heartbeat_id=old_hb,
+                        install_id=str(uuid.uuid4()),
+                        app_version="1.0.19+20",
+                        platform="android",
+                        os_version="15",
+                        language="en",
+                        connection_type="wifi",
+                        source_ip="198.51.100.1",
+                        client_ts=now - timedelta(days=31),
+                        received_at=now - timedelta(days=31),
+                    ),
+                    HeartbeatRecord(
+                        heartbeat_id=recent_hb,
+                        install_id=str(uuid.uuid4()),
+                        app_version="1.0.19+20",
+                        platform="android",
+                        os_version="15",
+                        language="en",
+                        connection_type="cellular",
+                        source_ip="198.51.100.2",
+                        client_ts=now - timedelta(days=5),
+                        received_at=now - timedelta(days=5),
+                    ),
+                ]
+            )
+            db.commit()
+
+    app_restarted = create_app(settings)
+    with TestClient(app_restarted) as client:
+        stored = client.get(
+            "/v1/stats/heartbeats",
+            headers={"X-Admin-Key": "test-admin-secret"},
+        ).json()
+        assert [h["heartbeat_id"] for h in stored] == [recent_hb]
